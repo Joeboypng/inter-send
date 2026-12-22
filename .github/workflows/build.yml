@@ -1,0 +1,26 @@
+name: Build iPhone app
+on: workflow_dispatch
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build unsigned IPA
+        run: |
+          flutter create --platforms=ios --org com.intersend --project-name intersend app
+          cp main.dart app/lib/main.dart
+          rm -rf app/test
+          cd app
+          flutter pub add file_selector qr_flutter wakelock_plus
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Share your chosen files with nearby devices.'" ios/Runner/Info.plist
+          flutter build ios --release --no-codesign
+          mkdir Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r ../Inter-Send.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Inter-Send-iPhone
+          path: Inter-Send.ipa
