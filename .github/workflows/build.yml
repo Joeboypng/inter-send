@@ -5,17 +5,56 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Build unsigned IPA
+      - name: Create project with the desktop logo and receiver page
         run: |
           flutter create --platforms=ios --org com.intersend --project-name intersend app
           cp main.dart app/lib/main.dart
           rm -rf app/test
+          pip install pillow
+          python - <<'PY'
+          import ast, glob, re
+          from PIL import Image, ImageDraw
+          src = open('intersend.py', encoding='utf-8').read()
+          tree = ast.parse(src)
+          page = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'page')
+          css = next(ast.literal_eval(n.value) for n in page.body if isinstance(n, ast.Assign) and n.targets[0].id == 'css')
+          js = re.search(r'VERIFY_JS = r"""(.*?)"""', src, re.S)[1]
+          a = [(52,64),(150,64),(150,40),(208,80),(150,120),(150,96),(52,96)]
+          b = [(204,192),(106,192),(106,216),(48,176),(106,136),(106,160),(204,160)]
+          pts = lambda s: ' '.join(f'{x},{y}' for x, y in s)
+          mark = ("<svg width=40 height=40 viewBox='0 0 256 256'><rect width=256 height=256 rx=56 fill='#22345c'/>"
+                  f"<polygon points='{pts(a)}' fill=white /><polygon points='{pts(b)}' fill='#FCA311'/></svg>")
+          with open('app/lib/web.dart', 'w', encoding='utf-8') as f:
+              for name, value in (('webCss', css), ('verifyJs', js), ('webMark', mark)):
+                  f.write(f"const {name} = r'''{value}''';\n")
+          # square, opaque icon: iOS rounds the corners itself
+          icon = Image.new('RGB', (1024, 1024), '#14213D')
+          draw = ImageDraw.Draw(icon)
+          draw.polygon([(x*4, y*4) for x, y in a], fill='white')
+          draw.polygon([(x*4, y*4) for x, y in b], fill='#FCA311')
+          for path in glob.glob('app/ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png'):
+              size = Image.open(path).size
+              icon.resize(size, Image.LANCZOS).save(path)
+          import os
+          os.makedirs('app/assets', exist_ok=True)
+          icon.resize((128, 128), Image.LANCZOS).save('app/assets/logo.png')
+          y = open('app/pubspec.yaml').read().replace('uses-material-design: true', 'uses-material-design: true\n  assets:\n    - assets/logo.png')
+          open('app/pubspec.yaml', 'w').write(y)
+          PY
+      - name: Build unsigned IPA
+        run: |
           cd app
-          flutter pub add file_selector qr_flutter wakelock_plus
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Share your chosen files with nearby devices.'" ios/Runner/Info.plist
+          flutter pub add file_selector image_picker qr_flutter wakelock_plus crypto path_provider
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Inter-Send" $P
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Share your chosen files with nearby devices.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Choose photos and videos to share.'" $P
           flutter build ios --release --no-codesign
           mkdir Payload
           cp -r build/ios/iphoneos/Runner.app Payload/
